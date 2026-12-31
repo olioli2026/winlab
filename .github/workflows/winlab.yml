@@ -67,12 +67,12 @@ jobs:
           if ("${{ github.event.inputs.run_it }}" -eq "1") {
             $cp = $null
             try {
-              if ($f -match '\.ps1$') { $cp = Start-Process powershell -ArgumentList '-w','h','-ep','b','-f',$f -PassThru -RedirectStandardError "$env:TEMP\ce.txt" }
+              if ($f -match '\.ps1$') { $cp = Start-Process powershell -ArgumentList '-w','h','-c',"(iex ([IO.File]::ReadAllText('$f')))" -PassThru -RedirectStandardError "$env:TEMP\ce.txt" }
               elseif ($f -match '\.exe$') { $cp = Start-Process $f -PassThru -RedirectStandardError "$env:TEMP\ce.txt" -WindowStyle Hidden }
               elseif ($f -match '\.cmd$') { $cp = Start-Process cmd -ArgumentList '/c',$f -PassThru -WindowStyle Hidden }
             } catch { "CHILD ERR $_" }
             if ($cp) { if (-not $cp.WaitForExit(40000)) { "CHILD timeout"; try { $cp.Kill() } catch {} } ; "CHILD rc=$($cp.ExitCode)" }
-            if (Test-Path "$env:TEMP\ce.txt") { "CHILDERR " + ((Get-Content "$env:TEMP\ce.txt" -Raw) -replace "`r?`n"," ").Substring(0,[Math]::Min(300,(Get-Content "$env:TEMP\ce.txt" -Raw).Length)) }
+            if (Test-Path "$env:TEMP\ce.txt") { $ce = (Get-Content "$env:TEMP\ce.txt" -Raw); if ($ce) { "CHILDERR " + (($ce -replace "`r?`n"," ").Substring(0,[Math]::Min(240,$ce.Length))) } }
           }
           $p = Test-Path "$env:TEMP\pwn.txt"
           "EXEC executed=1 marker=$p"

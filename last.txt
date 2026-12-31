@@ -1,1 +1,1 @@
-b'upd.exe\n'
+b't_plain.ps1\n'
