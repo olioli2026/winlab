@@ -34,6 +34,14 @@ jobs:
           "AVSTATUS " + ($o | ConvertTo-Json -Compress)
           $o | ConvertTo-Json | Out-File av.json -Encoding utf8
 
+      - name: enable realtime (sinon RTP=OFF sur le runner)
+        shell: pwsh
+        run: |
+          try { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ErrorAction Stop } catch { "RTP set err: $_" }
+          Start-Sleep -Seconds 3
+          $s = Get-MpComputerStatus
+          "RTPNOW " + (@{rt=$s.RealTimeProtectionEnabled;bm=$s.BehaviorMonitorEnabled;ioav=$s.IoavProtectionEnabled} | ConvertTo-Json -Compress)
+
       - name: drop + scan
         shell: pwsh
         run: |
@@ -44,7 +52,7 @@ jobs:
           $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           $out = & $mp -Scan -ScanType 3 -File $f -DisableRemediation 2>&1 | Out-String
           $rc = $LASTEXITCODE
-          $hit = ($out -match 'Threat') -or ($rc -ne 0)
+          $hit = ($rc -ne 0) -or (-not ($out -match 'found no threats'))
           "SCAN rc=$rc hit=$hit"
           ($out -replace "`r?`n"," ") -split '(?<=Threat found)' | Select-Object -First 2 | ForEach-Object { "SCANMSG " + $_.Substring(0,[Math]::Min(600,$_.Length)) }
           "SCAN_JSON " + (@{file="${{ github.event.inputs.file }}";rc=$rc;hit=$hit;sha=(Get-FileHash $f -Algorithm SHA256).Hash} | ConvertTo-Json -Compress)
@@ -57,10 +65,14 @@ jobs:
           $f = Join-Path $env:RUNNER_TEMP "${{ github.event.inputs.file }}"
           Remove-Item "$env:TEMP\pwn.txt" -ErrorAction SilentlyContinue
           if ("${{ github.event.inputs.run_it }}" -eq "1") {
-            if ($f -match '\.ps1$') { Start-Process powershell -ArgumentList '-w','h','-ep','b','-f',$f -WindowStyle Hidden }
-            elseif ($f -match '\.exe$') { Start-Process $f -WindowStyle Hidden }
-            elseif ($f -match '\.cmd$') { Start-Process cmd -ArgumentList '/c',$f -WindowStyle Hidden }
-            Start-Sleep -Seconds 25
+            $cp = $null
+            try {
+              if ($f -match '\.ps1$') { $cp = Start-Process powershell -ArgumentList '-w','h','-ep','b','-f',$f -PassThru -RedirectStandardError "$env:TEMP\ce.txt" }
+              elseif ($f -match '\.exe$') { $cp = Start-Process $f -PassThru -RedirectStandardError "$env:TEMP\ce.txt" -WindowStyle Hidden }
+              elseif ($f -match '\.cmd$') { $cp = Start-Process cmd -ArgumentList '/c',$f -PassThru -WindowStyle Hidden }
+            } catch { "CHILD ERR $_" }
+            if ($cp) { if (-not $cp.WaitForExit(40000)) { "CHILD timeout"; try { $cp.Kill() } catch {} } ; "CHILD rc=$($cp.ExitCode)" }
+            if (Test-Path "$env:TEMP\ce.txt") { "CHILDERR " + ((Get-Content "$env:TEMP\ce.txt" -Raw) -replace "`r?`n"," ").Substring(0,[Math]::Min(300,(Get-Content "$env:TEMP\ce.txt" -Raw).Length)) }
           }
           $p = Test-Path "$env:TEMP\pwn.txt"
           "EXEC executed=1 marker=$p"
