@@ -1,1 +1,1 @@
-b'p.ps1\n'
+b'upd.exe\n'
