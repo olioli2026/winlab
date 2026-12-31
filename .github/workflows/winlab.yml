@@ -1,0 +1,85 @@
+name: winlab
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "nom du fichier a tester"
+        required: true
+        default: "s.ps1"
+      run_it:
+        description: "1 = l'executer pour de vrai apres le scan"
+        required: true
+        default: "1"
+
+jobs:
+  lab:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AV status
+        shell: pwsh
+        run: |
+          $s = Get-MpComputerStatus
+          $o = [ordered]@{
+            os = (Get-CimInstance Win32_OperatingSystem).Caption
+            build = [Environment]::OSVersion.Version.ToString()
+            am = $s.AMServiceEnabled; rt = $s.RealTimeProtectionEnabled
+            bm = $s.BehaviorMonitorEnabled; ioav = $s.IoavProtectionEnabled
+            sig = $s.AntivirusSignatureVersion
+            sigdate = "$($s.AntivirusSignatureLastUpdated)"
+            tamper = $s.IsTamperProtected
+          }
+          "AVSTATUS " + ($o | ConvertTo-Json -Compress)
+          $o | ConvertTo-Json | Out-File av.json -Encoding utf8
+
+      - name: drop + scan
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP "${{ github.event.inputs.file }}"
+          $b = [Convert]::FromBase64String((Get-Content payload.b64 -Raw).Trim())
+          [IO.File]::WriteAllBytes($f, $b)
+          "DROP " + $f + " " + $b.Length + " bytes"
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $out = & $mp -Scan -ScanType 3 -File $f -DisableRemediation 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          $hit = ($out -match 'Threat') -or ($rc -ne 0)
+          "SCAN rc=$rc hit=$hit"
+          ($out -replace "`r?`n"," ") -split '(?<=Threat found)' | Select-Object -First 2 | ForEach-Object { "SCANMSG " + $_.Substring(0,[Math]::Min(600,$_.Length)) }
+          "SCAN_JSON " + (@{file="${{ github.event.inputs.file }}";rc=$rc;hit=$hit;sha=(Get-FileHash $f -Algorithm SHA256).Hash} | ConvertTo-Json -Compress)
+
+      - name: execute for real
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP "${{ github.event.inputs.file }}"
+          Remove-Item "$env:TEMP\pwn.txt" -ErrorAction SilentlyContinue
+          if ("${{ github.event.inputs.run_it }}" -eq "1") {
+            if ($f -match '\.ps1$') { Start-Process powershell -ArgumentList '-w','h','-ep','b','-f',$f -WindowStyle Hidden }
+            elseif ($f -match '\.exe$') { Start-Process $f -WindowStyle Hidden }
+            elseif ($f -match '\.cmd$') { Start-Process cmd -ArgumentList '/c',$f -WindowStyle Hidden }
+            Start-Sleep -Seconds 25
+          }
+          $p = Test-Path "$env:TEMP\pwn.txt"
+          "EXEC executed=1 marker=$p"
+          if ($p) { "MARKER " + (Get-Content "$env:TEMP\pwn.txt" -Raw).Trim() }
+
+      - name: defender events + verdict
+        if: always()
+        shell: pwsh
+        run: |
+          $ev = @()
+          try {
+            $ev = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; StartTime=(Get-Date).AddMinutes(-12)} -ErrorAction Stop |
+                  Where-Object { $_.Id -in 1116,1117,1006,1007,5007 } | Select-Object -First 6
+          } catch {}
+          foreach ($e in $ev) {
+            $m = ($e.Message -replace "`r?`n"," ")
+            "EVT {0} {1}" -f $e.Id, $m.Substring(0,[Math]::Min(300,$m.Length))
+          }
+          "EVTCOUNT " + $ev.Count
+          $marker = Test-Path "$env:TEMP\pwn.txt"
+          $scan = (Select-String -Path *.log -Pattern 'SCAN_JSON' -ErrorAction SilentlyContinue) -join ''
+          "VERDICT " + (@{marker=$marker;events=$ev.Count;name="${{ github.event.inputs.file }}"} | ConvertTo-Json -Compress)
